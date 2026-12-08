@@ -176,18 +176,25 @@ class PlexPlaylist(MultiRequestServicePlaylist[PlexTrack, PlexConfig]):
         track: PlexTrack | list[PlexTrack],
         tracks_before: list[PlexTrack],
     ) -> None:
-        if not isinstance(track, list):
-            track = [track]
+        """Add track(s) at idx.
+
+        Plex only supports appending, so the batch is added at the end and then
+        moved into place one track at a time.
+        """
+        tracks = track if isinstance(track, list) else [track]
 
         self.api.playlist.add_tracks(
-            playlist_id=int(self.id), item_ids=[t.id for t in track]
+            playlist_id=int(self.id), item_ids=[t.id for t in tracks]
         )
         self._refetch_tracks()
 
-        if idx != len(tracks_before):
-            # we always insert at the end, move to the right spot
-            for i, t in enumerate(track):
-                self._remote_move_track(-1 - i, idx, t, tracks_before)
+        if idx == len(tracks_before):
+            return  # appended at the end, already in place
+
+        # The batch is appended in order, so moving the last item to idx
+        # repeatedly leaves the batch in its original order at idx.
+        for t in reversed(tracks):
+            self._remote_move_track(-1, idx, t, tracks_before)
 
     def _remote_delete_track(
         self,
@@ -229,11 +236,10 @@ class PlexPlaylist(MultiRequestServicePlaylist[PlexTrack, PlexConfig]):
         track: PlexTrack,
         tracks_before: list[PlexTrack],
     ) -> None:
-        """
-        Move track in a playlist.
+        """Move track in a playlist.
 
-        Plex does not allow duplicate items in playlists.
-        Therefore, old_idx is ignored.
+        Plex playlists cannot contain duplicates, so `old_idx` is only used to
+        find the playlist item; the target position is given by `new_idx`.
         """
         log.debug(f"Moving track {track.id} to idx {new_idx}")
 

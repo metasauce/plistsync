@@ -1,8 +1,8 @@
 from __future__ import annotations
 import pytest
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, Mock
 from plistsync.services.plex.api import PlexApi
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from plistsync.services.plex.api_types import (
