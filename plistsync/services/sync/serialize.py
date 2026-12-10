@@ -23,7 +23,7 @@ from plistsync.services.sync.playlist import (
 )
 
 if TYPE_CHECKING:
-    from plistsync.core.playlist import PlaylistInfo, ServicePlaylist
+    from plistsync.core.playlist import ServicePlaylist
     from plistsync.services import Service
     from plistsync.services.sync.crdt.serialize import (
         FugueState,
@@ -31,6 +31,14 @@ if TYPE_CHECKING:
     )
 
 S = TypeVar("S")  # serialized track format (e.g. dict or str)
+
+# The info register is keyed by field name, so its ops hold the value of a
+# single PlaylistInfo field rather than a whole info object.
+PlaylistInfoFieldInMem = str | tuple[str, ...] | None
+"""In-memory value of one `PlaylistInfo` field."""
+
+PlaylistInfoFieldOnDisk = str | list[str] | None
+"""Serialized (JSON-native) form."""
 
 
 class LibraryResolver(Protocol):
@@ -52,8 +60,11 @@ class SyncedPlaylistState(TypedDict, Generic[S]):
     id: str
     """Unique identifier for the synced playlist."""
 
-    info: LWWRegisterState[PlaylistInfo]
-    """Serialized LWW register for the playlist's info."""
+    info: LWWRegisterState[PlaylistInfoFieldOnDisk]
+    """Serialized LWW register for the playlist's info.
+
+    Each op holds the JSON form of a single field value, see
+    :class:`PlaylistInfoFieldSerializer`."""
 
     fugue: FugueState[S]
     """Serialized Fugue state for the playlist's track list."""
@@ -96,6 +107,31 @@ class TrackLinkSerializer(Serializer[_TrackLink, dict]):
         )
 
 
+class PlaylistInfoFieldSerializer(
+    Serializer[PlaylistInfoFieldInMem, PlaylistInfoFieldOnDisk]
+):
+    """Serializer for a single :class:`PlaylistInfo` field value.
+
+    The info register is keyed by field name, so its ops hold the value of
+    *one* field, not a whole `PlaylistInfo`. All field values are JSON-native
+    except ``path``: its tuple of folder names is stored as a JSON array of
+    strings, because JSON has no tuple and it would otherwise come back as a
+    list and never compare equal to the tuple held in memory.
+
+    Notes
+    -----
+    Assumes tuples are the only non-JSON-native field values. A future field
+    typed as a list would round-trip as a tuple; give it a dedicated
+    serializer if that ever happens.
+    """
+
+    def dump(self, value: PlaylistInfoFieldInMem) -> PlaylistInfoFieldOnDisk:
+        return list(value) if isinstance(value, tuple) else value
+
+    def load(self, data: PlaylistInfoFieldOnDisk) -> PlaylistInfoFieldInMem:
+        return tuple(data) if isinstance(data, list) else data
+
+
 class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[dict]]):
     """Round-trip serializer for :class:`SyncedPlaylist`."""
 
@@ -105,7 +141,9 @@ class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[di
         self._fugue_ser: FugueSerializer[_TrackLink, dict] = FugueSerializer(
             TrackLinkSerializer()
         )
-        self._lww_ser: LWWSerializer[PlaylistInfo, PlaylistInfo] = LWWSerializer()
+        self._lww_ser: LWWSerializer[PlaylistInfoFieldInMem, PlaylistInfoFieldOnDisk] = (
+            LWWSerializer(PlaylistInfoFieldSerializer())
+        )
 
     def dump(self, value: SyncedPlaylist) -> SyncedPlaylistState[dict]:
         linked_playlists: dict[int, str] = {

@@ -51,15 +51,56 @@ class PlaylistInfo(TypedDict, total=False):
     and other relevant attributes.
 
     Fields may be partially populated depending on the source service.
+
+    Notes
+    -----
+    Every field is optional, so each one has three states which are *not*
+    interchangeable. This is enabled, along with easy serialization, by
+    this being a `TypedDict` rather than a dataclass.
+
+    - **Key not set** -- the value is unknown, or the source service does not
+      support the field at all. This is *not* a deletion: when playlists are
+      merged across services (see `SyncedPlaylist`), fields that are missing
+      from a playlist's info are skipped and leave any value known from
+      another service untouched.
+    - **Key set to the field's empty value** -- ``None`` for scalar fields
+      such as ``description``, ``()`` for the sequence field ``path``. This
+      is *not* a deletion either: an empty value is a first-class value, it
+      is synchronized like any other value and clears the field on the other
+      linked services.
+    - **Key set to the empty string ``""``** -- not a separate state, and
+      should never be produced. Services disagree about whether they model
+      "nothing here" as ``""`` or as ``None``, so implementations must
+      normalize falsy values to the empty value of the field (``None``, or
+      ``()``, or ``[]`` inside a sequence) or omit the key (not supported).
+      Consumers should treat ``""`` like ``None``.
     """
 
     name: str
     """The display name of the playlist."""
 
     description: str | None
-    """Optional textual description of the playlist."""
+    """Optional textual description of the playlist.
+
+    ``None`` means the playlist explicitly has no description (or it was
+    cleared) and is synchronized as such. Omit the key if the service does
+    not support descriptions at all (e.g. Traktor), so that merging playlists
+    across services does not wipe descriptions set elsewhere.
+    """
+
+    path: tuple[str, ...]
+    """Chain of folders holding the playlist, ordered root to leaf.
+
+    ``()`` means the playlist is not nested in any folder, i.e. it sits at the
+    top level of the service's playlist tree. Omit the key if the service has
+    no folder concept at all, and implement a custom mapper if the service needs
+    to derive folders from other data (e.g. a name prefix).
+    """
 
     # TODO: add more unified fields like owner, date_created etc
+    # TODO: We should remove `description = None` in favor of `""`, as for path.
+    # NOTE: path is a tuple because it helps with CRDT, serialization, and allows
+    # us to have "/" in folder names.
 
 
 T = TypeVar("T", bound=Track)

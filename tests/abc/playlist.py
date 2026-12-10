@@ -79,6 +79,13 @@ class TestPlaylistBase(ABC):
         assert "name" in playlist.info
         assert isinstance(playlist.info["name"], str)
 
+        # Folders are structurally typed: a path is a tuple of folder names,
+        # never a single joined string (folder names may contain "/").
+        if "path" in playlist.info:
+            path = playlist.info["path"]
+            assert isinstance(path, tuple)
+            assert all(isinstance(segment, str) for segment in path)
+
     def test_property_tracks(self, playlist: Playlist) -> None:
         """Tracks can be set and retrieved"""
 
