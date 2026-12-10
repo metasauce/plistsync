@@ -132,14 +132,40 @@ class NMLPlaylist(ServicePlaylist[NMLPlaylistTrack, TraktorConfig], IDLookup):
     # ----------------------- Required (Playlist protocol) ----------------------- #
 
     @property
+    def path(self) -> tuple[str, ...]:
+        """Folder chain holding this playlist, ordered root to leaf.
+
+        Traktor nests playlists in ``NODE[@TYPE='FOLDER']`` elements below the
+        ``$ROOT`` container. ``$ROOT`` itself is the container, not a folder a
+        user picked, so it is not part of the chain: a playlist directly below
+        it has an empty path.
+        """
+        names: list[str] = []
+        subnodes = self.root_node.getparent()
+        while subnodes is not None:
+            folder = subnodes.getparent()
+            if folder is None or folder.get("TYPE") != "FOLDER":
+                break
+            name = folder.get("NAME", "")
+            if name == "$ROOT":
+                break
+            names.append(name)
+            subnodes = folder.getparent()
+        return tuple(reversed(names))
+
+    @property
     def info(self) -> PlaylistInfo:
         return PlaylistInfo(
             name=self.root_node.get("NAME", ""),
+            path=self.path,
         )
 
     @info.setter
     def info(self, value: PlaylistInfo):
-        self.root_node.set("NAME", value.get("name", ""))
+        if (name := value.get("name")) is not None:
+            self.root_node.set("NAME", name)
+        if (path := value.get("path")) is not None:
+            self.library.move_playlist(self, path)
 
     @property
     def tracks(self) -> list[NMLPlaylistTrack]:

@@ -163,26 +163,14 @@ class NMLLibrary(
         name: str,
         description: str | None = None,
         tracks: Sequence[NMLTrack] | None = None,
+        path: Sequence[str] = (),
     ):
         root_node = NMLPlaylist._create_root_node(name)
 
-        # Insert under playlists root
-        subnodes = self.tree.xpath(
-            ".//PLAYLISTS/NODE[@TYPE='FOLDER'][@NAME='$ROOT']/SUBNODES"
-        )
-        if len(subnodes) == 0:
-            raise ValueError("Could not find SUBNODES in $ROOT folder in NML file")
-        subnodes_el = subnodes[0]
+        # Insert into the requested folder chain (folders are created as needed).
+        subnodes_el = self.ensure_folder(path)
         subnodes_el.append(root_node)
-
-        # Increment count in library
-        count_raw = subnodes_el.get("COUNT", "0")
-        try:
-            count = int(count_raw)
-        except ValueError:
-            log.warning(f"Invalid SUBNODES COUNT value: {count_raw!r}, treating as 0")
-            count = 0
-        subnodes_el.set("COUNT", str(count + 1))
+        self._adjust_count(subnodes_el, +1)
 
         pl = NMLPlaylist(self, root_node)
 
@@ -199,25 +187,71 @@ class NMLLibrary(
         nodes = self.tree.xpath(".//NODE[@TYPE='PLAYLIST']")
         return nodes
 
-    def _get_playlist_root_node_by_uuid(self, uuid: str) -> _Element | None:
-        """Get a playlist by uuid."""
+    # --------------------------------- Folders ---------------------------------- #
 
-        node = self.tree.xpath(
-            f".//NODE[@TYPE='PLAYLIST']/*[@UUID={xpath_string_escape(uuid)}]/.."
-        )
-        if len(node) > 0:
-            return node[0]
-        else:
-            return None
+    def find_folder(self, path: Sequence[str]) -> _Element | None:
+        """Resolve a folder chain to its NODE, or None if it doesn't exist.
 
-    def _get_playlist_root_node_by_name(self, name: str) -> _Element | None:
-        node = self.tree.xpath(
-            f".//NODE[@TYPE='PLAYLIST'][@NAME={xpath_string_escape(name)}]"
-        )
-        if len(node) > 0:
-            return node[0]
-        else:
-            return None
+        An empty *path* resolves to the ``$ROOT`` folder node.
+        """
+        if not path:
+            roots = self.tree.xpath(".//PLAYLISTS/NODE[@TYPE='FOLDER'][@NAME='$ROOT']")
+            return roots[0] if roots else None
+
+        parent: _Element | None = self._root_subnodes
+        node: _Element | None = None
+        for segment in path:
+            if not segment:
+                raise ValueError("Folder names must not be empty")
+            assert parent is not None
+            node = self._find_child_folder(parent, sanitize_plist_name(segment))
+            if node is None:
+                return None
+            parent = node.find("SUBNODES")
+            if parent is None:
+                return None
+        return node
+
+    def ensure_folder(self, path: Sequence[str]) -> _Element:
+        """Resolve the folder chain, creating missing folders.
+
+        Returns the SUBNODES element holding the folder's contents, i.e. the
+        insertion point for playlists and sub folders. An empty *path*
+        resolves to the ``$ROOT`` container.
+        """
+        parent = self._root_subnodes
+        for segment in path:
+            if not segment:
+                raise ValueError("Folder names must not be empty")
+            name = sanitize_plist_name(segment)
+            node = self._find_child_folder(parent, name)
+            if node is None:
+                node = self._create_folder_node(segment)
+                parent.append(node)
+                self._adjust_count(parent, +1)
+            parent = self._subnodes_of(node)
+        return parent
+
+    def move_playlist(self, playlist: NMLPlaylist, path: Sequence[str]) -> None:
+        """Move a playlist into the folder chain *path*, creating folders.
+
+        A move into the current folder (or into ``$ROOT`` for a top level
+        playlist) is a no-op, so syncing unchanged folders does not touch the
+        file.
+        """
+        node = playlist.root_node
+        target = self.ensure_folder(path)
+        current = node.getparent()
+
+        if current is target:
+            return
+
+        if current is not None:
+            current.remove(node)
+            self._adjust_count(current, -1)
+
+        target.append(node)
+        self._adjust_count(target, +1)
 
     # --------------------------- IDLookup protocol ------------------------------ #
 
@@ -351,3 +385,77 @@ class NMLLibrary(
 
         log.debug(f"Inserted track into COLLECTION: {inserted.traktor_path}")
         return inserted
+
+    # ------------------------------ Folder helpers ------------------------------ #
+
+    @property
+    def _root_subnodes(self) -> _Element:
+        """The SUBNODES of the ``$ROOT`` folder, holding all top level nodes."""
+        subnodes = self.tree.xpath(
+            ".//PLAYLISTS/NODE[@TYPE='FOLDER'][@NAME='$ROOT']/SUBNODES"
+        )
+        if len(subnodes) == 0:
+            raise ValueError("Could not find SUBNODES in $ROOT folder in NML file")
+        return subnodes[0]
+
+    @staticmethod
+    def _subnodes_of(folder_node: _Element) -> _Element:
+        """Get (or create) the SUBNODES element holding a folder's contents."""
+        subnodes = folder_node.find("SUBNODES")
+        if subnodes is None:
+            subnodes = etree.SubElement(folder_node, "SUBNODES")
+            subnodes.set("COUNT", "0")
+        return subnodes
+
+    @staticmethod
+    def _adjust_count(subnodes_el: _Element, delta: int) -> None:
+        """Add *delta* to the COUNT attribute of a SUBNODES element."""
+        count_raw = subnodes_el.get("COUNT", "0")
+        try:
+            count = int(count_raw)
+        except ValueError:
+            log.warning(f"Invalid SUBNODES COUNT value: {count_raw!r}, treating as 0")
+            count = 0
+        subnodes_el.set("COUNT", str(max(count + delta, 0)))
+
+    @staticmethod
+    def _create_folder_node(name: str) -> _Element:
+        """Create an empty folder NODE with its SUBNODES."""
+        s_name = sanitize_plist_name(name)
+        if s_name != name:
+            log.warning(
+                f"Folder name changed from `{name}` to `{s_name}`"
+                " to avoid issues with Traktor.",
+            )
+        node = etree.Element("NODE", {"TYPE": "FOLDER", "NAME": s_name})
+        subnodes = etree.SubElement(node, "SUBNODES")
+        subnodes.set("COUNT", "0")
+        return node
+
+    @staticmethod
+    def _find_child_folder(parent: _Element, name: str) -> _Element | None:
+        """Find the sub folder called *name* in a SUBNODES element."""
+        for child in parent.findall("NODE"):
+            if child.get("TYPE") == "FOLDER" and child.get("NAME") == name:
+                return child
+        return None
+
+    def _get_playlist_root_node_by_uuid(self, uuid: str) -> _Element | None:
+        """Get a playlist by uuid."""
+
+        node = self.tree.xpath(
+            f".//NODE[@TYPE='PLAYLIST']/*[@UUID={xpath_string_escape(uuid)}]/.."
+        )
+        if len(node) > 0:
+            return node[0]
+        else:
+            return None
+
+    def _get_playlist_root_node_by_name(self, name: str) -> _Element | None:
+        node = self.tree.xpath(
+            f".//NODE[@TYPE='PLAYLIST'][@NAME={xpath_string_escape(name)}]"
+        )
+        if len(node) > 0:
+            return node[0]
+        else:
+            return None
