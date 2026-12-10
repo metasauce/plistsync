@@ -3,7 +3,9 @@ import logging
 from uuid import UUID
 
 import pytest
+from plistsync.core.playlist import PlaylistInfo
 from plistsync.services.traktor.config import TraktorConfig
+from plistsync.services.traktor.library import NMLLibrary
 from plistsync.services.traktor.playlist import NMLPlaylistID
 from plistsync.services.traktor.track import NMLPlaylistTrack
 from tests.abc.playlist import (
@@ -12,7 +14,7 @@ from tests.abc.playlist import (
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from plistsync.services.traktor import NMLPlaylist, NMLLibrary
+    from plistsync.services.traktor import NMLPlaylist
 
 
 class TestsTidalPlaylist(TestServicePlaylistBase[NMLPlaylistTrack, TraktorConfig]):
@@ -178,3 +180,146 @@ class TestNMLPlaylistID:
         """Test invalid inputs raise ValueError."""
         with pytest.raises(ValueError):
             NMLPlaylistID.parse(invalid_input)
+
+
+class TestNMLFolders:
+    """Folder support: playlists live in nested NODE[@TYPE='FOLDER'] elements.
+
+    The fixture NML nests its playlist as ``$ROOT/Events/Silvester 25/...``,
+    where ``$ROOT`` is Traktor's container and not part of a user's path.
+    """
+
+    @staticmethod
+    def _root_subnodes(collection: NMLLibrary):
+        subnodes = collection.tree.xpath(
+            ".//PLAYLISTS/NODE[@TYPE='FOLDER'][@NAME='$ROOT']/SUBNODES"
+        )
+        assert len(subnodes) == 1
+        return subnodes[0]
+
+    @staticmethod
+    def _folder_count(collection: NMLLibrary, path: tuple[str, ...]) -> int:
+        """Read the SUBNODES COUNT of an existing folder."""
+        node = collection.find_folder(path)
+        assert node is not None, f"folder {path} not found"
+        subnodes = node.find("SUBNODES")
+        assert subnodes is not None, f"folder {path} has no SUBNODES"
+        return int(subnodes.get("COUNT", "0"))
+
+    def test_path_of_nested_playlist(self, collection: NMLLibrary):
+        pl = collection.get_playlist_or_raise(name="Silvester Full Playthrough")
+
+        assert pl.info["name"] == "Silvester Full Playthrough"
+        assert pl.info["path"] == ("Events", "Silvester 25")
+
+    def test_path_of_top_level_playlist(self, collection: NMLLibrary):
+        pl = collection.create_playlist("Top Level")
+
+        # Traktor supports folders, so the key is always present -- top level is ()
+        assert pl.info["path"] == ()
+        assert isinstance(pl.info["path"], tuple)
+
+    def test_create_playlist_in_new_folders(self, collection: NMLLibrary):
+        root_count = int(self._root_subnodes(collection).get("COUNT", "0"))
+
+        pl = collection.create_playlist("Nested", path=("dnb", "live"))
+
+        assert pl.info["path"] == ("dnb", "live")
+        assert int(self._root_subnodes(collection).get("COUNT", "0")) == root_count + 1
+
+        assert collection.find_folder(("dnb",)) is not None
+        assert collection.find_folder(("dnb", "live")) is not None
+        assert self._folder_count(collection, ("dnb",)) == 1
+        assert self._folder_count(collection, ("dnb", "live")) == 1
+
+        # and it round trips through the public lookup
+        fetched = collection.get_playlist_or_raise(id=pl.id)
+        assert fetched.info["path"] == ("dnb", "live")
+
+    def test_create_playlist_reuses_existing_folder(self, collection: NMLLibrary):
+        count_before = self._folder_count(collection, ("Events",))
+
+        pl = collection.create_playlist("Next Silvester", path=("Events",))
+
+        assert pl.info["path"] == ("Events",)
+        assert self._folder_count(collection, ("Events",)) == count_before + 1
+        # no duplicate folder was created
+        assert (
+            len(
+                [
+                    n
+                    for n in self._root_subnodes(collection).findall("NODE")
+                    if n.get("NAME") == "Events"
+                ]
+            )
+            == 1
+        )
+
+    def test_info_setter_moves_playlist(self, collection: NMLLibrary):
+        pl = collection.create_playlist("Movable")
+        root_count = int(self._root_subnodes(collection).get("COUNT", "0"))
+
+        pl.info = PlaylistInfo(name="Movable", path=("Archive",))
+
+        assert pl.info["path"] == ("Archive",)
+        # The playlist leaves $ROOT, the new Archive folder takes its place, so
+        # the top level count is unchanged...
+        assert int(self._root_subnodes(collection).get("COUNT", "0")) == root_count
+        # ...but it is no longer a child of $ROOT.
+        assert pl.root_node.getparent() is not self._root_subnodes(collection)
+        assert self._folder_count(collection, ("Archive",)) == 1
+
+        # Moving a nested playlist out to the root works too.
+        pl.info = PlaylistInfo(name="Movable", path=())
+        assert pl.info["path"] == ()
+        assert pl.root_node.getparent() is self._root_subnodes(collection)
+        # Archive stays behind as an empty folder.
+        assert int(self._root_subnodes(collection).get("COUNT", "0")) == root_count + 1
+        assert self._folder_count(collection, ("Archive",)) == 0
+
+    def test_move_to_same_folder_is_a_noop(self, collection: NMLLibrary):
+        pl = collection.create_playlist("Stable", path=("Keep",))
+        before = self._folder_count(collection, ("Keep",))
+
+        pl.info = PlaylistInfo(path=("Keep",))
+
+        assert self._folder_count(collection, ("Keep",)) == before
+        assert pl.info["path"] == ("Keep",)
+
+    def test_info_setter_without_path_keeps_folder(self, collection: NMLLibrary):
+        pl = collection.create_playlist("Stay", path=("Keep", "Me"))
+
+        pl.info = PlaylistInfo(name="Renamed")
+
+        assert pl.info["name"] == "Renamed"
+        assert pl.info["path"] == ("Keep", "Me")
+
+    def test_folder_name_keeps_separator(self, collection: NMLLibrary):
+        """A folder name may contain '/' -- it is not a separator for Traktor."""
+        pl = collection.create_playlist("Slashy", path=("a/b/",))
+
+        assert pl.info["path"] == ("a/b/",)
+        folder = collection.find_folder(("a/b/",))
+        assert folder is not None
+        assert folder.get("NAME") == "a/b/"
+
+    def test_empty_folder_segment_raises(self, collection: NMLLibrary):
+        with pytest.raises(ValueError, match="Folder names must not be empty"):
+            collection.create_playlist("Bad", path=("ok", ""))
+
+    def test_folder_name_is_sanitized(self, collection: NMLLibrary, caplog):
+        with caplog.at_level(logging.WARNING):
+            pl = collection.create_playlist("Sanitized", path=("$ROOT-ish",))
+
+        assert "Folder name changed" in caplog.text
+        assert pl.info["path"] == ("*ROOT-ish",)
+
+    def test_path_survives_write_and_reload(self, collection: NMLLibrary):
+        collection.create_playlist("Persisted", path=("dnb", "live"))
+        collection.write(backup=False)
+
+        reloaded = NMLLibrary(collection.path, backup_before_write=False)
+
+        pl = reloaded.get_playlist_or_raise(name="Persisted")
+        assert pl.info["path"] == ("dnb", "live")
+        assert reloaded.find_folder(("dnb", "live")) is not None
