@@ -389,6 +389,46 @@ class TestMergeInfo:
         assert "description" in playlist.info
         assert playlist.info["description"] == "internal desc"
 
+    def test_path_is_merged(self):
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service)
+
+        service.info = PlaylistInfo(name="service", path=("dnb", "foo/bar/"))
+        playlist.merge()
+
+        assert "path" in playlist.info
+        assert playlist.info["path"] == ("dnb", "foo/bar/")
+
+    def test_path_registered_playlist_is_not_duplicated_after_load(self, tmp_path):
+        """A path restored as a list instead of a tuple would churn forever.
+
+        ``_info_diff_ops`` writes a register op whenever the last op of a
+        replica differs from the service's value. If serialization turned the
+        tuple into a list, that comparison would never be equal again.
+        """
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service)
+        service.info = PlaylistInfo(name="service", path=("dnb", "live"))
+        playlist.merge()
+
+        # Persist the register (including replica 1's ops) without the linked
+        # playlists, which load_from would need a resolver for.
+        playlist._linked_playlists = {}
+        path = tmp_path / "sync.json"
+        playlist.save_to(path)
+        loaded = SyncedPlaylist.load_from(path)
+        # Wire the replica up manually so only the serialization round trip is
+        # under test.
+        loaded._linked_playlists[1] = service
+
+        ops_before = len(loaded._info.history("path"))
+        loaded.merge()
+
+        assert len(loaded._info.history("path")) == ops_before
+        assert loaded.info["path"] == ("dnb", "live")
+
     def test_none_description_clears_internal(self):
         """An explicit None description overwrites/clears the internal value."""
         playlist = SyncedPlaylist("internal", description="internal desc")

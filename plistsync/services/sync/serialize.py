@@ -141,9 +141,9 @@ class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[di
         self._fugue_ser: FugueSerializer[_TrackLink, dict] = FugueSerializer(
             TrackLinkSerializer()
         )
-        self._lww_ser: LWWSerializer[PlaylistInfoFieldInMem, PlaylistInfoFieldOnDisk] = (
-            LWWSerializer(PlaylistInfoFieldSerializer())
-        )
+        self._lww_ser: LWWSerializer[
+            PlaylistInfoFieldInMem, PlaylistInfoFieldOnDisk
+        ] = LWWSerializer(PlaylistInfoFieldSerializer())
 
     def dump(self, value: SyncedPlaylist) -> SyncedPlaylistState[dict]:
         linked_playlists: dict[int, str] = {
