@@ -21,7 +21,8 @@ def scenario() -> CollectionsScenario:
         SpotifyLibrary,
         SpotifyConfig,
         tracks=(
-            # First track is looked up by both identifiers; they must match.
+            # First track is looked up by both identifiers; they must resolve to
+            # the same recording (Spotify may return another release of it).
             (SpotifyTrackID("6fzwardfFs6sVfNA5R1ypt"), ISRC("GBBZH9601601")),
             (ISRC("GBXJH1000082"),),
         ),
