@@ -1,5 +1,6 @@
 """Tests for the SyncedPlaylist cross-service synchronisation logic."""
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -790,8 +791,71 @@ class TestSyncedPlaylistSerialization:
             loaded = SyncedPlaylist.load_from(path, config_io=config_io)
 
         assert loaded._linked_playlists == {1: playlist._linked_playlists[1]}
+        assert loaded._meta_overwrites == {}
         config_io.resolve_library_playlist.assert_called_once()
         assert config_io.resolve_library_playlist.call_args.args[1] == SPOTIFY_ID
+
+    def test_meta_overwrites_roundtrip(self, tmp_path):
+        second_id = SpotifyPlaylistID.parse("spotify:playlist:37i9dQZF1DXcBWIGoYBM5N")
+        first = make_playlist()
+        second = make_playlist(id=second_id)
+        playlist = SyncedPlaylist("x")
+        playlist.register(first)
+        playlist.register(second)
+        playlist.meta_overwrite(
+            first,
+            PlaylistInfo(name="x-override", description="override desc"),
+        )
+        playlist.meta_overwrite(second, IGNORE)
+
+        path = tmp_path / "sync.json"
+        playlist.save_to(path)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        assert state["meta_overwrites"] == {
+            "1": {"name": "x-override", "description": "override desc"},
+            "2": None,
+        }
+        config_io = Mock()
+        linked = {SPOTIFY_ID: first, second_id: second}
+        config_io.resolve_library_playlist.side_effect = (
+            lambda service, playlist_id: linked[playlist_id]
+        )
+
+        service_obj = Mock()
+        service_obj.playlist_ids.return_value = [SpotifyPlaylistID]
+        with patch(
+            "plistsync.services.sync.serialize.ServiceLoader.get",
+            return_value=service_obj,
+        ):
+            loaded = SyncedPlaylist.load_from(path, config_io=config_io)
+
+        assert loaded._meta_overwrites == {
+            1: PlaylistInfo(name="x-override", description="override desc"),
+            2: IGNORE,
+        }
+
+    def test_load_accepts_state_without_meta_overwrites(self, tmp_path):
+        service = make_playlist()
+        playlist = SyncedPlaylist("x")
+        playlist.register(service)
+
+        path = tmp_path / "sync.json"
+        playlist.save_to(path)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state.pop("meta_overwrites")
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+        config_io = Mock()
+        config_io.resolve_library_playlist.return_value = playlist._linked_playlists[1]
+        service_obj = Mock()
+        service_obj.playlist_ids.return_value = [SpotifyPlaylistID]
+        with patch(
+            "plistsync.services.sync.serialize.ServiceLoader.get",
+            return_value=service_obj,
+        ):
+            loaded = SyncedPlaylist.load_from(path, config_io=config_io)
+
+        assert loaded._meta_overwrites == {}
 
     def test_load_without_resolver_requires_one(self, tmp_path):
         service = make_playlist()

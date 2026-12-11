@@ -17,8 +17,10 @@ from plistsync.services.sync.crdt.serialize import (
     Serializer,
 )
 from plistsync.services.sync.playlist import (
+    IGNORE,
     SyncedPlaylist,
     SyncedPlaylistID,
+    _Ignore,
     _TrackLink,
 )
 
@@ -60,6 +62,9 @@ class SyncedPlaylistState(TypedDict, Generic[S]):
 
     linked_playlists: dict[int, str]
     """Mapping of replica IDs to linked playlist serials."""
+
+    meta_overwrites: dict[int, PlaylistInfo | None]
+    """Per-replica metadata to project onto that playlist; ``None`` is IGNORE."""
 
 
 class TrackLinkSerializer(Serializer[_TrackLink, dict]):
@@ -111,6 +116,10 @@ class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[di
         linked_playlists: dict[int, str] = {
             rid: pid.id.serial for rid, pid in value._linked_playlists.items()
         }
+        meta_overwrites: dict[int, PlaylistInfo | None] = {
+            rid: None if isinstance(meta, _Ignore) else meta
+            for rid, meta in value._meta_overwrites.items()
+        }
 
         return SyncedPlaylistState(
             version=1,
@@ -118,6 +127,7 @@ class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[di
             info=self._lww_ser.dump(value._info),
             fugue=self._fugue_ser.dump(value._fugue),
             linked_playlists=linked_playlists,
+            meta_overwrites=meta_overwrites,
         )
 
     def load(
@@ -135,6 +145,9 @@ class SyncedPlaylistSerializer(Serializer[SyncedPlaylist, SyncedPlaylistState[di
         sp._id = SyncedPlaylistID.parse(data["id"])
         sp._fugue = self._fugue_ser.load(data["fugue"])
         sp._info = self._lww_ser.load(data["info"])
+
+        for rid_str, meta in data.get("meta_overwrites", {}).items():
+            sp._meta_overwrites[int(rid_str)] = IGNORE if meta is None else meta
 
         for rid_str, pid_serial in data["linked_playlists"].items():
             service_pl_id = PlaylistID.from_serial(pid_serial)
