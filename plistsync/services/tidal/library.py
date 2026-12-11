@@ -191,9 +191,9 @@ class TidalLibrary(
 
         if tidal_ids:
             tracks, lookup = self.api.tracks.get_many(tidal_ids)
-            for idx, track in zip(idxes, tracks):
+            for idx, tidal_id, track in zip(idxes, tidal_ids, tracks):
                 if not track:
-                    log.debug(f"Track with tidal_id '{tidal_ids[idx]}' not found")
+                    log.debug(f"Track with tidal_id '{tidal_id}' not found")
                 else:
                     found_tracks[idx] = TidalTrack(track, lookup)
 
@@ -211,9 +211,9 @@ class TidalLibrary(
 
         if isrcs:
             tracks, lookup = self.api.tracks.get_many_by_isrc(isrcs)
-            for idx, track in zip(idxes, tracks):
+            for idx, isrc, track in zip(idxes, isrcs, tracks):
                 if not track:
-                    log.debug(f"Track with isrc '{isrcs[idx]}' not found")
+                    log.debug(f"Track with isrc '{isrc}' not found")
                 else:
                     found_tracks[idx] = TidalTrack(track, lookup)
 

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Tidal: a batch lookup no longer raises `IndexError` when one of the requested identifiers is not in the catalog. The missing entry resolves to `None` for that track, as the lookup protocol documents.
+
 ## [1.0.0] - 2026-11-22
 
 This release stabilizes the public API. The abstractions in `plistsync.core` (`Track`, `Collection`, `Library`, `Playlist`, the lookup protocols and the service interfaces) are no longer expected to change in breaking ways without a major version bump.
