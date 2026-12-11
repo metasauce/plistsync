@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added per-playlist metadata overrides: `register(overwrite=...)` and `meta_overwrite()` set the name and description that a single linked playlist receives. Passing `IGNORE` keeps that playlist's metadata out of sync in both directions, while its tracks keep syncing.
+
+### Changes
+
+- Registering a playlist that is already linked now replaces its link, keeping its replica ID, instead of adding a second replica of the same playlist. Its tracks are merged again according to `mode`.
+
 ### Fixed
 
 - Tidal: a batch lookup no longer raises `IndexError` when one of the requested identifiers is not in the catalog. The missing entry resolves to `None` for that track, as the lookup protocol documents.

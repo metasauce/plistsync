@@ -45,6 +45,23 @@ class RegisterMode(StrEnum):
     TAKE_EXISTING = "take-existing"
 
 
+class _Ignore:
+    """Sentinel for :meth:`SyncedPlaylist.meta_overwrite`.
+
+    Passed as the whole override to keep a linked playlist's metadata out of
+    sync in both directions.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "IGNORE"
+
+
+IGNORE = _Ignore()
+"""Shared sentinel for :meth:`SyncedPlaylist.meta_overwrite`."""
+
+
 @dataclass
 class _TrackLink:
     """Helper to associate tracks with multiple service-specific playlists.
@@ -133,6 +150,9 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
 
     # Replica ID -> linked playlist ID mapping. Each linked playlist is a sync target.
     _linked_playlists: dict[ReplicaID, ServicePlaylist[Any]]
+    # Replica ID -> metadata to project onto that playlist, or IGNORE to leave
+    # its metadata alone. Both are complete replacements, not per-field pins.
+    _meta_overwrites: dict[ReplicaID, PlaylistInfo | _Ignore]
 
     def __init__(
         self,
@@ -145,6 +165,7 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
         self._info.assign("name", name)
         self._info.assign("description", description)
         self._linked_playlists = {}
+        self._meta_overwrites = {}
         self._fugue = Fugue()
         self._id = SyncedPlaylistID.new()
 
@@ -188,11 +209,61 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
 
     # ------------------------------- Sync specific ------------------------------ #
 
+    def _replica_id_of(self, playlist: ServicePlaylist) -> ReplicaID | None:
+        """Return the replica ID *playlist* is linked as, if it is linked."""
+        for rid, linked in self._linked_playlists.items():
+            if linked.id == playlist.id:
+                return rid
+        return None
+
+    def _set_overwrite(
+        self,
+        replica_id: ReplicaID,
+        meta: PlaylistInfo | _Ignore | None,
+    ) -> None:
+        """Store, replace or drop the metadata override of *replica_id*.
+
+        ``None`` and an empty :class:`PlaylistInfo` both drop the override: the
+        next merge reconciles that playlist's metadata again, so the service's
+        current values are adopted and then pushed to the others.
+        """
+        if isinstance(meta, _Ignore) or meta:
+            self._meta_overwrites[replica_id] = meta
+        else:
+            self._meta_overwrites.pop(replica_id, None)
+
+    def meta_overwrite(
+        self,
+        playlist: ServicePlaylist,
+        meta: PlaylistInfo | _Ignore,
+    ) -> None:
+        """Project *meta* onto a linked playlist, or opt it out with :data:`IGNORE`.
+
+        The object replaces what would otherwise be pushed to that playlist:
+        fields it does not set fall back to the synced playlist's values, while
+        the fields it does set are not merged back from the service. Pass
+        :data:`IGNORE` instead to keep that playlist's metadata out of sync in
+        both directions, or an empty :class:`PlaylistInfo` to drop the override:
+        the playlist then reconciles again on the next merge, adopting the
+        values it currently carries on its service.
+
+        The override takes effect on the next :meth:`push`/:meth:`sync`; this
+        call does not write to the service by itself.
+        """
+        replica_id = self._replica_id_of(playlist)
+        if replica_id is None:
+            raise ValueError(
+                f"Playlist {playlist.id} is not linked to this synced playlist."
+            )
+
+        self._set_overwrite(replica_id, meta)
+
     def register(
         self,
         playlist: ServicePlaylist,
         *,
         mode: RegisterMode = RegisterMode.APPEND,
+        overwrite: PlaylistInfo | _Ignore | None = None,
     ) -> None:
         """Register a playlist as a synchronization target.
 
@@ -203,9 +274,22 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
         Name and description from the playlist are not used unless
         ``TAKE_INCOMING`` is selected. In that mode, incoming metadata replaces the
         internal metadata before the internal state is pushed back to the playlist.
+
+        *overwrite* is stored before the initial push, so the service is not
+        transiently renamed to the internal metadata. Pass :data:`IGNORE` to keep
+        all of this playlist's metadata out of sync.
+
+        Registering an already linked playlist replaces the link in place and
+        keeps its replica ID. The incoming tracks are merged again according to
+        *mode*, so ``TAKE_EXISTING`` keeps the existing tracks when you only want
+        to change or drop an override. *overwrite* replaces the previous override;
+        leaving it out drops that override.
         """
-        replica_id = self._new_replica_id()
+        replica_id = self._replica_id_of(playlist)
+        if replica_id is None:
+            replica_id = self._new_replica_id()
         self._linked_playlists[replica_id] = playlist
+        self._set_overwrite(replica_id, overwrite)
 
         # Use a fork here so operations carry the new replica ID for versioning.
         fork = self._fugue.fork(replica_id)
@@ -232,7 +316,7 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
             self.info = playlist.info
 
         self._enrich_internal_from(playlist)
-        self._push_internal_to(playlist)
+        self._push_internal_to(replica_id, playlist)
 
     def sync(self) -> None:
         """Synchronize linked playlists with the internal track collection.
@@ -293,8 +377,22 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
         may be unsupported by the service and the register has no deletion
         semantics.
         """
+        meta = self._meta_overwrites.get(replica_id)
+        if isinstance(meta, _Ignore):
+            log.debug(
+                f"Skipping info diff for {playlist.id} because it is marked as IGNORE."
+            )
+            return
+
+        overrides = meta or {}
         fork = self._info.fork(replica_id)
         for field, value in playlist.info.items():
+            if field in overrides:
+                log.debug(
+                    f"Skipping info diff for {playlist.id} field {field!r}"
+                    " because it is overridden."
+                )
+                continue
             last = self._info.last_op_by(field, replica_id)
             if last is None or last.value != value:
                 yield fork.assign(field, value)
@@ -393,16 +491,22 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
         Resolves tracks for each service and aligns their playlist contents.
         """
 
-        for playlist in self._linked_playlists.values():
-            self._push_internal_to(playlist)
+        for replica_id, playlist in self._linked_playlists.items():
+            self._push_internal_to(replica_id, playlist)
 
-    def _push_internal_to(self, playlist: ServicePlaylist[Track]) -> None:
+    def _push_internal_to(
+        self,
+        replica_id: ReplicaID,
+        playlist: ServicePlaylist[Track],
+    ) -> None:
         """Update a linked playlist from the internal track collection."""
+        # Without an override the internal metadata is the projection.
+        meta: PlaylistInfo | _Ignore = self._meta_overwrites.get(replica_id, self.info)
+
         to_match = [lt for lt in self._fugue if playlist.id in lt.playlists]
         if not to_match:
             with playlist.edit():
-                playlist.name = self.name
-                playlist.description = self.description
+                self._push_metadata(playlist, meta)
                 playlist.tracks = []
             return
 
@@ -418,9 +522,29 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
                 new_tracks.append(match.best_match)
 
         with playlist.edit():
-            playlist.name = self.name
-            playlist.description = self.description
+            self._push_metadata(playlist, meta)
             playlist.tracks = new_tracks
+
+    def _push_metadata(
+        self,
+        playlist: ServicePlaylist,
+        meta: PlaylistInfo | _Ignore,
+    ) -> None:
+        """Write the playlist metadata for a single linked playlist.
+
+        *meta* is the projection for this playlist, or :data:`IGNORE` to leave
+        its metadata alone. Fields the projection does not set keep the internal
+        value.
+        """
+        if isinstance(meta, _Ignore):
+            log.debug(
+                f"Skipping writing metadata for {playlist.id} because it is"
+                " marked as IGNORE."
+            )
+            return
+
+        playlist.name = meta.get("name", self.name)
+        playlist.description = meta.get("description", self.description)
 
     def track_associations(
         self,

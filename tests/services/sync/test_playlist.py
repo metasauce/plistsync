@@ -8,6 +8,7 @@ from plistsync.core.ids import ISRC, PlaylistID
 from plistsync.services.sync.crdt.lww import LWWRegister
 from plistsync.core.matching import Matches
 from plistsync.core.playlist import PlaylistInfo
+from plistsync.services.sync import IGNORE
 from plistsync.services.sync.playlist import (
     RegisterMode,
     SyncedPlaylist,
@@ -200,6 +201,94 @@ class TestRegister:
             "description": "incoming desc",
         }
         assert service.info == playlist.info
+
+    def test_register_with_overwrite_uses_it_for_initial_push(self):
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+
+        playlist.register(service, overwrite=PlaylistInfo(name="overridden"))
+
+        assert playlist.name == "internal"
+        assert service.name == "overridden"
+        assert playlist._meta_overwrites == {1: {"name": "overridden"}}
+
+    def test_register_with_ignore_leaves_service_metadata_untouched(self):
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+
+        playlist.register(service, overwrite=IGNORE)
+
+        assert service.name == "service"
+
+    def test_register_overwrite_wins_over_take_incoming_for_push(self):
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="incoming")
+        service.info = PlaylistInfo(name="incoming", description="incoming desc")
+
+        playlist.register(
+            service,
+            mode=RegisterMode.TAKE_INCOMING,
+            overwrite=PlaylistInfo(name="override"),
+        )
+
+        assert playlist.name == "incoming"
+        assert service.info == {
+            "name": "override",
+            "description": "incoming desc",
+        }
+
+    def test_reregister_reuses_the_replica_and_replaces_the_override(self):
+        """Registering a linked playlist again must not add a second replica."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service, overwrite={"name": "first"})
+
+        playlist.register(
+            service,
+            mode=RegisterMode.TAKE_EXISTING,
+            overwrite={"name": "second"},
+        )
+
+        assert playlist.n_linked == 1
+        assert playlist._meta_overwrites == {1: {"name": "second"}}
+        assert service.name == "second"
+
+    def test_reregister_without_override_drops_it(self):
+        """Re-registering without an overwrite is how an override is cleared."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service, overwrite={"name": "overridden"})
+
+        playlist.register(service, mode=RegisterMode.TAKE_EXISTING)
+
+        assert playlist._meta_overwrites == {}
+        assert service.name == "internal"
+
+    def test_reregister_take_existing_does_not_duplicate_tracks(self, track_a):
+        """TAKE_EXISTING is the mode for changing an override after linking."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist([track_a], name="service")
+        playlist.register(service)
+        assert len(playlist.tracks) == 1
+
+        playlist.register(
+            service,
+            mode=RegisterMode.TAKE_EXISTING,
+            overwrite={"name": "overridden"},
+        )
+
+        assert len(playlist.tracks) == 1
+        assert len(service.tracks) == 1
+
+    def test_reregister_with_append_mode_merges_again(self, track_a):
+        """APPEND stays available for callers that really want a merge."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist([track_a], name="service")
+        playlist.register(service)
+
+        playlist.register(service, mode=RegisterMode.APPEND)
+
+        assert len(playlist.tracks) == 2
 
     def test_register_take_existing_preserves_internal_tracks(self, track_a, track_b):
         playlist = SyncedPlaylist("x", tracks=[OfflineTrack.from_track(track_a)])
@@ -406,6 +495,115 @@ class TestMergeInfo:
         assert "description" in playlist.info
         assert playlist.info["description"] is None
 
+    def test_empty_override_keeps_all_fields_mergeable(self):
+        """An empty override must not act as a full metadata pin."""
+        playlist = SyncedPlaylist("internal", description="internal desc")
+        service = make_playlist(name="service")
+        playlist.register(service)
+        playlist.meta_overwrite(service, PlaylistInfo())
+
+        assert playlist._meta_overwrites == {}
+
+        service.info = PlaylistInfo(name="renamed", description="service desc")
+        playlist.merge()
+
+        assert playlist.info["name"] == "renamed"
+        assert playlist.info["description"] == "service desc"
+
+    def test_partial_override_keeps_other_fields_mergeable(self):
+        """A name-only override must not suppress description merging."""
+        playlist = SyncedPlaylist("internal", description="internal desc")
+        service = make_playlist(name="service")
+        playlist.register(service)
+        playlist.meta_overwrite(service, PlaylistInfo(name="override"))
+
+        service.info = PlaylistInfo(name="override", description="service desc")
+        playlist.merge()
+
+        assert playlist.info["name"] == "internal"
+        assert playlist.info["description"] == "service desc"
+
+    def test_partial_override_ignores_service_name_changes(self):
+        """A service-side rename of an overridden field stays out of the register."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service)
+        playlist.meta_overwrite(service, PlaylistInfo(name="override"))
+
+        service.info = PlaylistInfo(name="renamed")
+        playlist.merge()
+
+        assert playlist.info["name"] == "internal"
+
+
+class TestMetaOverwrite:
+    def test_ignore_sentinel_repr(self):
+        assert repr(IGNORE) == "IGNORE"
+
+    def test_meta_overwrite_requires_a_linked_playlist(self):
+        playlist = SyncedPlaylist("internal")
+
+        with pytest.raises(ValueError, match="not linked"):
+            playlist.meta_overwrite(make_playlist(), PlaylistInfo(name="x"))
+
+    def test_dropped_override_merges_the_projected_value_back(self):
+        """Dropping an override unlatches the field: the service value wins."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service, overwrite={"name": "overridden"})
+        assert service.name == "overridden"
+
+        playlist.meta_overwrite(service, PlaylistInfo())
+        playlist.merge()
+
+        assert playlist.info["name"] == "overridden"
+
+    def test_projected_value_survives_push_and_merge(self):
+        """The projection is pushed once and never merged back."""
+        playlist = SyncedPlaylist("internal")
+        service = make_playlist(name="service")
+        playlist.register(service, overwrite={"name": "overridden"})
+
+        playlist.merge()
+        playlist.push()
+        playlist.merge()
+
+        assert playlist.info["name"] == "internal"
+        assert service.name == "overridden"
+
+    def test_clearing_ignore_adopts_the_service_metadata(self):
+        """Dropping a whole-playlist IGNORE merges that service's metadata."""
+        playlist = SyncedPlaylist("internal", description="internal desc")
+        service = make_playlist(name="service")
+        playlist.register(service, overwrite=IGNORE)
+
+        playlist.meta_overwrite(service, PlaylistInfo())
+        playlist.merge()
+
+        assert playlist.info["name"] == "service"
+        assert playlist.info["description"] is None
+
+    def test_ignore_isolates_metadata_in_both_directions(self):
+        playlist = SyncedPlaylist("internal", description="internal desc")
+        service = make_playlist(name="service")
+        playlist.register(service)
+        playlist.meta_overwrite(service, IGNORE)
+
+        service.info = PlaylistInfo(name="service renamed", description="service desc")
+        playlist.merge()
+
+        assert playlist.info == {
+            "name": "internal",
+            "description": "internal desc",
+        }
+
+        playlist.push()
+
+        assert service.info == {
+            "name": "service renamed",
+            "description": "service desc",
+        }
+
 
 class TestEnrich:
     def test_enrich_adds_playlist_association_and_ids(self, track_a):
@@ -478,6 +676,23 @@ class TestPush:
         playlist.push()
 
         assert isrcs(service.tracks) == isrcs([track_a, track_b])
+
+    def test_push_applies_meta_overwrite_to_empty_playlist(self):
+        """The no-tracks push branch still writes the metadata override."""
+        playlist = SyncedPlaylist("internal", description="internal desc")
+        service = make_playlist()
+        playlist.register(service)
+        playlist.meta_overwrite(
+            service,
+            PlaylistInfo(name="override", description="override desc"),
+        )
+
+        playlist.push()
+
+        assert service.info == {
+            "name": "override",
+            "description": "override desc",
+        }
 
     def test_push_skips_unlinked_tracks(self, track_a, track_b):
         """Tracks not associated with the playlist are not pushed."""
