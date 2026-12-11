@@ -253,6 +253,18 @@ class TestMultiRequestServicePlaylistBase(TestServicePlaylistBase[T, C], ABC):
         mocked_playlist._remote_delete_track.assert_not_called()
         mocked_playlist._remote_move_track.assert_not_called()
 
+    def test_remote_commit_clears_description(
+        self,
+        mocked_playlist: MultiRequestServicePlaylist,
+    ) -> None:
+        """A description changed to None is sent as an empty string."""
+        before: Snapshot[Any] = Snapshot(name="n", description="old", tracks=[])
+        after: Snapshot[Any] = Snapshot(name="n", description=None, tracks=[])
+
+        mocked_playlist._remote_commit(before, after)
+
+        mocked_playlist._remote_update_metadata.assert_called_once_with(None, "")
+
     def test_remote_commit_inserts_track(
         self,
         mocked_playlist: MultiRequestServicePlaylist,

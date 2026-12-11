@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added per-playlist metadata overrides: `register(overwrite=...)` and `meta_overwrite()` set the name and description that a single linked playlist receives. Passing `IGNORE` keeps that playlist's metadata out of sync in both directions, while its tracks keep syncing.
+
+### Changes
+
+- Registering a playlist that is already linked now replaces its link, keeping its replica ID, instead of adding a second replica of the same playlist. Its tracks are merged again according to `mode`.
+
 ### Fixed
 
 - Tidal: a batch lookup no longer raises `IndexError` when one of the requested identifiers is not in the catalog. The missing entry resolves to `None` for that track, as the lookup protocol documents.
+- Clearing a playlist description now reaches Spotify and Plex, and Tidal accepts an empty description as a clear instead of treating it as no change.
+- Traktor playlist edits now write the NML file instead of only changing the in-memory tree, and a commit that changes nothing no longer rewrites the file or creates a backup.
 
 ## [1.0.0] - 2026-11-22
 
@@ -309,6 +319,7 @@ We encourage early adopters to:
 - Documentation setup and first examples.
 - Basic CI/CD workflows.
 
+[Unreleased]: https://github.com/metasauce/plistsync/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/metasauce/plistsync/releases/tag/v1.0.0
 [0.8.0]: https://github.com/metasauce/plistsync/releases/tag/v0.8.0
 [0.7.0]: https://github.com/metasauce/plistsync/releases/tag/v0.7.0

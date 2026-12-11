@@ -45,6 +45,22 @@ synced.register(tidal_playlist)
 
 `register()` accepts any `ServicePlaylist` and immediately aligns it with the internal collection: the playlist's tracks are merged in, and the internal state (including name and description) is pushed back. Same round-trip the CLI performs.
 
+Metadata can differ per service. Pass `overwrite=` to set it before the initial push, or call `meta_overwrite()` later. Overrides are partial: fields you omit keep the internal value. Both take effect when the playlist is pushed, not when the call returns.
+
+```python
+from plistsync.core.playlist import PlaylistInfo
+from plistsync.services.sync import IGNORE
+
+synced.register(
+    traktor_playlist,
+    overwrite=PlaylistInfo(name="My Mix (Traktor)"),
+)
+synced.meta_overwrite(tidal_playlist, IGNORE)  # leave Tidal metadata alone
+synced.save_to("my-mix.json")
+```
+
+Use `IGNORE` as the whole override to keep all metadata of that playlist out of sync in both directions: changes on that service do not reach the internal playlist, and internal metadata changes are not pushed there. Tracks ofc are still synchronized.
+
 ```{warning}
 Registering service playlists to a SyncedPlaylist will immediately sync them.
 This will likely change their tracks, name, and description.

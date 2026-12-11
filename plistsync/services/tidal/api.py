@@ -597,12 +597,12 @@ class TidalPlaylistApi:
     ) -> requests.Response:
         """Update a playlists information.
 
-        None values indicate no changes.
+        None values indicate no changes. An empty description clears it.
         """
         params = {}
         if name:
             params["name"] = name
-        if description:
+        if description is not None:
             params["description"] = description
         if access_type:
             params["accessType"] = access_type

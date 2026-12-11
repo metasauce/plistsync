@@ -2,6 +2,7 @@
 
 from plistsync.services import Service
 from plistsync.services.sync.playlist import (
+    IGNORE,
     RegisterMode,
     SyncedPlaylist,
     SyncedPlaylistID,
@@ -13,6 +14,7 @@ class SyncService(Service):
 
 
 __all__ = [
+    "IGNORE",
     "RegisterMode",
     "SyncedPlaylist",
     "SyncedPlaylistID",

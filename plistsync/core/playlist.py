@@ -295,13 +295,14 @@ class MultiRequestServicePlaylist(ServicePlaylist[T, Conf], ABC):
         Handles metadata updates (name, description) and track operations
         (insert, delete, move) with automatic rollback on failure.
         """
-        new_name = after.name if before.name != after.name else None
-        new_description = (
-            after.description if before.description != after.description else None
-        )
+        name_changed = before.name != after.name
+        description_changed = before.description != after.description
 
-        if new_name is not None or new_description is not None:
-            self._remote_update_metadata(new_name, new_description)
+        if name_changed or description_changed:
+            self._remote_update_metadata(
+                after.name if name_changed else None,
+                (after.description or "") if description_changed else None,
+            )
 
         operations = list_diff(before.tracks, after.tracks, key_func=self._track_key)
         for batch in batch_consecutive(operations.iter()):
@@ -425,14 +426,15 @@ class MultiRequestServicePlaylist(ServicePlaylist[T, Conf], ABC):
     ) -> None:
         """Update playlist metadata on remote service.
 
-        Only changed fields passed (None = no change).
+        Only changed fields are passed. ``None`` means "no change"; an empty
+        description clears the description.
 
         Parameters
         ----------
         new_name : str, optional
             New name
         new_description : str, optional
-            New description
+            New description; empty string clears it
         """
 
     @staticmethod

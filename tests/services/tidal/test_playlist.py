@@ -2,6 +2,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
+from plistsync.services.tidal.api import TidalPlaylistApi
 from plistsync.services.tidal.config import TidalConfig
 from plistsync.services.tidal.playlist import TidalPlaylist, TidalPlaylistID
 from plistsync.services.tidal.track import TidalPlaylistTrack
@@ -29,6 +30,27 @@ class TestsTidalPlaylist(
         return pl
 
     # TODO: Add tests for remote_method implementations
+
+
+class TestTidalPlaylistApi:
+    def test_update_sends_empty_description(self):
+        """An empty description is sent so the service clears it."""
+        session = Mock()
+        api = TidalPlaylistApi(session)
+
+        api.update(id="123", name="new", description="")
+
+        session.request.assert_called_once_with(
+            "PATCH",
+            "/playlists/123",
+            json={
+                "data": {
+                    "attributes": {"name": "new", "description": ""},
+                    "id": "123",
+                    "type": "playlists",
+                }
+            },
+        )
 
 
 class TestTidalPlaylistID:

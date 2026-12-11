@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -45,6 +46,60 @@ class TestTidalPlaylistIntegration:
         fetched = collection.get_playlist_or_raise(id=pl_collection.uuid)
         assert fetched.name == "A name"
         assert fetched.uuid == pl_collection.uuid
+
+    def test_edit_persists_metadata(self, collection: NMLLibrary):
+        from plistsync.services.traktor import NMLLibrary
+
+        pl_collection = collection.create_playlist("Old name")
+        with pl_collection.edit():
+            pl_collection.name = "New name"
+
+        reloaded = NMLLibrary(collection.path, backup_before_write=False)
+        fetched = reloaded.get_playlist_or_raise(id=pl_collection.id)
+
+        assert fetched.name == "New name"
+
+    def test_create_empty_playlist_persists(self, collection: NMLLibrary):
+        """A new playlist without tracks still reaches the NML file."""
+        from plistsync.services.traktor import NMLLibrary
+
+        pl_collection = collection.create_playlist("Empty playlist")
+
+        reloaded = NMLLibrary(collection.path, backup_before_write=False)
+        fetched = reloaded.get_playlist_or_raise(id=pl_collection.id)
+
+        assert fetched.name == "Empty playlist"
+        assert fetched.tracks == []
+
+    def test_noop_edit_does_not_write(self, collection: NMLLibrary):
+        pl_collection = collection.create_playlist("A name")
+
+        with patch.object(collection, "write") as write:
+            with pl_collection.edit():
+                pass
+
+        write.assert_not_called()
+
+    def test_failed_write_does_not_leak_into_later_commits(
+        self, collection: NMLLibrary
+    ):
+        """A rolled back commit must not ride along on another playlist's write."""
+        from plistsync.services.traktor import NMLLibrary
+
+        one = collection.create_playlist("One")
+        two = collection.create_playlist("Two")
+        track = next(iter(collection.tracks))
+
+        with patch.object(collection, "write", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                with one.edit():
+                    one.tracks = [track]
+
+        with two.edit():
+            two.name = "Two renamed"
+
+        reloaded = NMLLibrary(collection.path, backup_before_write=False)
+        assert reloaded.get_playlist_or_raise(name="One").tracks == []
 
     def test_create_invalid_subnodes_count(
         self, collection: NMLLibrary, caplog
