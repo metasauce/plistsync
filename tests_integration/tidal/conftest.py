@@ -21,7 +21,8 @@ def scenario() -> CollectionsScenario:
         TidalLibrary,
         TidalConfig,
         tracks=(
-            # First track is looked up by both identifiers; they must match.
+            # First track is looked up by both identifiers; they must resolve to
+            # the same recording (Tidal may return another release of it).
             (TidalTrackID("490839595"), ISRC("GBBZH9601601")),
             (ISRC("GBXJH1000082"),),
         ),

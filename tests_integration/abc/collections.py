@@ -67,7 +67,13 @@ class CollectionsTestBase:
                     )
 
     def test_track_lookup_first_track(self, state: CollectionsState) -> None:
-        """Look up the first track by each of its identifiers; all must match."""
+        """Look up the first track by each of its identifiers.
+
+        Every lookup must return a track carrying the identifier it was asked
+        for, and the results must describe the same recording. They need not be
+        the same catalog entry: a recording with one ISRC is often released on
+        several albums, and each release is a track of its own with its own id.
+        """
         scenario = state.scenario
         sample = scenario.tracks[0]
 
@@ -76,9 +82,17 @@ class CollectionsTestBase:
             track = scenario.find_track(track_id)
             if track is None:
                 pytest.skip(f"{scenario.service}: no track for {track_id!r}")
+            assert track_id in track.ids, (
+                f"{scenario.service}: lookup for {track_id!r} returned {track!r} "
+                f"which does not carry that identifier ({track.ids})"
+            )
             tracks.append(track)
 
-        assert all(track == tracks[0] for track in tracks)
+        shared = set(tracks[0].ids).intersection(*(t.ids for t in tracks[1:]))
+        assert shared, (
+            f"{scenario.service}: identifiers {sample!r} resolved to unrelated "
+            f"tracks: {tracks!r}"
+        )
         state.first_track = tracks[0]
 
     def test_track_lookup_second_track(self, state: CollectionsState) -> None:
