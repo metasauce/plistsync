@@ -151,7 +151,8 @@ class SyncedPlaylist(Playlist[OfflineTrack]):
     # Replica ID -> linked playlist ID mapping. Each linked playlist is a sync target.
     _linked_playlists: dict[ReplicaID, ServicePlaylist[Any]]
     # Replica ID -> metadata to project onto that playlist, or IGNORE to leave
-    # its metadata alone. Both are complete replacements, not per-field pins.
+    # its metadata alone. Fields an override sets are pinned: pushed instead of
+    # merged back. Fields it omits keep syncing both ways.
     _meta_overwrites: dict[ReplicaID, PlaylistInfo | _Ignore]
 
     def __init__(
