@@ -80,6 +80,27 @@ class TestTidalPlaylistIntegration:
 
         write.assert_not_called()
 
+    def test_failed_write_does_not_leak_into_later_commits(
+        self, collection: NMLLibrary
+    ):
+        """A rolled back commit must not ride along on another playlist's write."""
+        from plistsync.services.traktor import NMLLibrary
+
+        one = collection.create_playlist("One")
+        two = collection.create_playlist("Two")
+        track = next(iter(collection.tracks))
+
+        with patch.object(collection, "write", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                with one.edit():
+                    one.tracks = [track]
+
+        with two.edit():
+            two.name = "Two renamed"
+
+        reloaded = NMLLibrary(collection.path, backup_before_write=False)
+        assert reloaded.get_playlist_or_raise(name="One").tracks == []
+
     def test_create_invalid_subnodes_count(
         self, collection: NMLLibrary, caplog
     ) -> None:

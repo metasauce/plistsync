@@ -205,7 +205,14 @@ class NMLPlaylist(ServicePlaylist[NMLPlaylistTrack, TraktorConfig], IDLookup):
             return
 
         self._overwrite_track_entries(after.tracks)
-        self.library.write()
+        try:
+            self.library.write()
+        except Exception:
+            # Only the tree changed, not the file: put it back so a later
+            # write of any playlist does not persist this failed commit.
+            self.name = before.name
+            self._overwrite_track_entries(before.tracks)
+            raise
         self._persisted = True
 
     @staticmethod
