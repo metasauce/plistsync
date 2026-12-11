@@ -184,7 +184,9 @@ class NMLLibrary(
             count = 0
         subnodes_el.set("COUNT", str(count + 1))
 
-        pl = NMLPlaylist(self, root_node)
+        # The node is new, so its first commit has to reach the file even if
+        # the playlist stays empty.
+        pl = NMLPlaylist(self, root_node, persisted=False)
 
         with pl.edit():
             # Description not supported

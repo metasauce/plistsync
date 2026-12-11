@@ -98,10 +98,18 @@ class NMLPlaylist(ServicePlaylist[NMLPlaylistTrack, TraktorConfig], IDLookup):
         self,
         library: NMLLibrary,
         root_node: _Element,
+        *,
+        persisted: bool = True,
     ):
-        """Create a new instance of a traktor playlist given its xml element."""
+        """Create a new instance of a traktor playlist given its xml element.
+
+        *persisted* is False for a node that was just created and is therefore
+        only in the tree, not in the NML file: the first commit has to write it,
+        even when it changes nothing.
+        """
         self.library = library
         self.root_node = root_node
+        self._persisted = persisted
 
     @staticmethod
     def _create_root_node(name: str) -> _Element:
@@ -193,8 +201,29 @@ class NMLPlaylist(ServicePlaylist[NMLPlaylistTrack, TraktorConfig], IDLookup):
         after: Snapshot[NMLPlaylistTrack],
     ) -> None:
         """Persist current state to nml."""
+        if self._persisted and self._is_persisted(before, after):
+            return
 
         self._overwrite_track_entries(after.tracks)
+        self.library.write()
+        self._persisted = True
+
+    @staticmethod
+    def _is_persisted(
+        before: Snapshot[NMLPlaylistTrack],
+        after: Snapshot[NMLPlaylistTrack],
+    ) -> bool:
+        """Whether the tree already holds *after*.
+
+        Compares the name and the entry paths, which is exactly what a commit
+        rewrites. A push that changes nothing then leaves the NML file (and its
+        backup directory) alone.
+        """
+        if before.name != after.name:
+            return False
+        return [str(t.traktor_path) for t in before.tracks] == [
+            str(t.traktor_path) for t in after.tracks
+        ]
 
     def _overwrite_track_entries(self, tracks: list[NMLPlaylistTrack]) -> None:
         """Rewrite the <ENTRY> list in the underlying XML to match `tracks`."""

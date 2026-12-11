@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Tidal: a batch lookup no longer raises `IndexError` when one of the requested identifiers is not in the catalog. The missing entry resolves to `None` for that track, as the lookup protocol documents.
 - Clearing a playlist description now reaches Spotify and Plex, and Tidal accepts an empty description as a clear instead of treating it as no change.
+- Traktor playlist edits now write the NML file instead of only changing the in-memory tree, and a commit that changes nothing no longer rewrites the file or creates a backup.
 
 ## [1.0.0] - 2026-11-22
 
